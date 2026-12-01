@@ -1,0 +1,139 @@
+# Emira 共通 CI（正本: ~/dev/ci-template/emira-standard.yml）
+# 基準: ~/dev/EMIRA_DEV_STANDARD.md v2 の 1-1・1-2・4-1・4-2・4-3・5-3
+# 各リポジトリには .github/workflows/emira-standard.yml として写す。リポジトリ側で書き換えない（正本を直して写し直す）。
+#
+# 方針
+# - 外部の Action は checkout だけ（コミット SHA で固定）。検査は版を固定した公式 Docker イメージで動かす
+# - 秘密情報（secrets）を一切使わない。権限は contents: read のみ
+# - 鍵の値はログに出さない（gitleaks --redact）。環境変数を表示しない。semgrep の利用統計送信は切る
+#   → 公開リポジトリ（vbtokyo-prototype）でもログに環境の情報が出ない
+# - 例外は各リポジトリの .emira-ci-allow（1行1つの正規表現。パスに一致したファイルを大容量・拡張子検査から外す）。追加は斉藤の承認が要る
+# - E2E はこのファイルでは動かさない。既にあるリポジトリは既存のワークフローのジョブを必須チェックにする
+#
+# ジョブ名（Ruleset の必須チェックに登録する名前）: std-gitleaks / std-trivy / std-semgrep / std-files
+
+name: emira-standard
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emira-standard-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1
+  TRIVY_IMAGE: aquasec/trivy:0.76.2
+  SEMGREP_IMAGE: semgrep/semgrep:1.187.0
+
+jobs:
+  std-gitleaks:
+    name: std-gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 鍵の混入（いまのファイル全体）
+        # /repo に入ってから "." を検査する（パスがリポジトリ相対になり、.gitleaksignore の指紋と一致する）
+        run: docker run --rm -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" dir . --redact --no-banner --verbose
+      # 全履歴は検査しない（PR / push で増えたコミットだけ）。そのため emira-hub の test/ci-must-fail ブランチ
+      # （2026-11-20 に CI が落ちることを確かめるためわざと入れた架空の値）は検査対象に入らない。
+      - name: 鍵の混入（この PR / push で増えたコミット）
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            RANGE="origin/${BASE_REF}..HEAD"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            RANGE="${BEFORE}..${AFTER}"
+          else
+            echo "コミット範囲が無いため省略（いまのファイル全体は前のステップで検査済み）"; exit 0
+          fi
+          # RANGE は export していないシェル変数なので、値ごと渡す（-e RANGE だけだと空になり全履歴を検査してしまう）
+          docker run --rm -v "$PWD:/repo" -w /repo -e RANGE="$RANGE" --entrypoint sh "$GITLEAKS_IMAGE" -c \
+            'test -n "$RANGE" && git config --global --add safe.directory /repo && echo "範囲: $RANGE" && gitleaks git . --log-opts="$RANGE" --redact --no-banner --verbose'
+
+  std-trivy:
+    name: std-trivy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 依存の既知の脆弱性（HIGH・CRITICAL で修正版があるもの）
+        run: |
+          docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" fs /src \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --no-progress
+
+  std-semgrep:
+    name: std-semgrep
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OWASP Top 10 の既定ルール
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/owasp-top-ten --error --metrics=off --disable-version-check \
+            --exclude-rule package_managers.npm.npm-missing-minimum-release-age.npm-missing-minimum-release-age
+          # 除外の理由: npm 10 には「公開から何日待つか」の設定が無く、直しようがない（2026-12-01 確認: npm 10.9.3）。
+          # 依存の取り込みは匠ガード（.npmrc の registry）と Dependabot の cooldown で抑える
+
+  std-files:
+    name: std-files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: .gitignore・拡張子（.sql/.dump/.csv）・大容量ファイルの検査
+        run: |
+          set -u
+          fail=0
+          allow() { [ -f .emira-ci-allow ] && grep -vE '^\s*(#|$)' .emira-ci-allow | grep -qE . && printf '%s\n' "$1" | grep -qE -f <(grep -vE '^\s*(#|$)' .emira-ci-allow); }
+
+          # 1-2 .env*.local が無視されること
+          for f in .env.local .env.development.local .env.production.local; do
+            if ! git check-ignore -q --no-index "$f"; then
+              echo "NG: $f が .gitignore で無視されていません"; fail=1
+            fi
+          done
+
+          # 5-3 dump・個人データになりやすい拡張子（マイグレーションは除外）
+          while IFS= read -r f; do
+            # マイグレーションとテスト用の fixtures は除外（データの持ち出しではないため）
+            case "$f" in */migrations/*|migrations/*|*/drizzle/*|drizzle/*|*/fixtures/*|fixtures/*) continue;; esac
+            allow "$f" && continue
+            echo "NG: リポジトリに置かない拡張子: $f"; fail=1
+          done < <(git ls-files | grep -iE '\.(sql|dump|csv)$' || true)
+
+          # 5-3 大容量ファイル（5MB 超。画像・動画・フォントは除外）
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            case "${f,,}" in *.png|*.jpg|*.jpeg|*.gif|*.webp|*.avif|*.svg|*.ico|*.mp4|*.mov|*.webm|*.mp3|*.woff|*.woff2|*.ttf|*.otf) continue;; esac
+            s=$(stat -c%s "$f")
+            if [ "$s" -gt 5242880 ]; then
+              allow "$f" && continue
+              echo "NG: 5MB を超えるファイル: $f ($s bytes)"; fail=1
+            fi
+          done < <(git ls-files)
+
+          [ "$fail" -eq 0 ] && echo "OK: .gitignore・拡張子・大容量の検査に合格"
+          exit "$fail"
