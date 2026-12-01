@@ -45,6 +45,8 @@ jobs:
       - name: 鍵の混入（いまのファイル全体）
         # /repo に入ってから "." を検査する（パスがリポジトリ相対になり、.gitleaksignore の指紋と一致する）
         run: docker run --rm -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" dir . --redact --no-banner --verbose
+      # 全履歴は検査しない（PR / push で増えたコミットだけ）。そのため emira-hub の test/ci-must-fail ブランチ
+      # （2026-11-20 に CI が落ちることを確かめるためわざと入れた架空の値）は検査対象に入らない。
       - name: 鍵の混入（この PR / push で増えたコミット）
         env:
           EVENT: ${{ github.event_name }}
@@ -88,7 +90,10 @@ jobs:
       - name: OWASP Top 10 の既定ルール
         run: |
           docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
-            semgrep scan --config p/owasp-top-ten --error --metrics=off --disable-version-check
+            semgrep scan --config p/owasp-top-ten --error --metrics=off --disable-version-check \
+            --exclude-rule package_managers.npm.npm-missing-minimum-release-age.npm-missing-minimum-release-age
+          # 除外の理由: npm 10 には「公開から何日待つか」の設定が無く、直しようがない（2026-12-01 確認: npm 10.9.3）。
+          # 依存の取り込みは匠ガード（.npmrc の registry）と Dependabot の cooldown で抑える
 
   std-files:
     name: std-files
@@ -113,7 +118,8 @@ jobs:
 
           # 5-3 dump・個人データになりやすい拡張子（マイグレーションは除外）
           while IFS= read -r f; do
-            case "$f" in */migrations/*|migrations/*|*/drizzle/*|drizzle/*) continue;; esac
+            # マイグレーションとテスト用の fixtures は除外（データの持ち出しではないため）
+            case "$f" in */migrations/*|migrations/*|*/drizzle/*|drizzle/*|*/fixtures/*|fixtures/*) continue;; esac
             allow "$f" && continue
             echo "NG: リポジトリに置かない拡張子: $f"; fail=1
           done < <(git ls-files | grep -iE '\.(sql|dump|csv)$' || true)
