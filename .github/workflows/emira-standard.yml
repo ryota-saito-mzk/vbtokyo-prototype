@@ -43,7 +43,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: 鍵の混入（いまのファイル全体）
-        run: docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" dir /repo --redact --no-banner --verbose
+        # /repo に入ってから "." を検査する（パスがリポジトリ相対になり、.gitleaksignore の指紋と一致する）
+        run: docker run --rm -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" dir . --redact --no-banner --verbose
       - name: 鍵の混入（この PR / push で増えたコミット）
         env:
           EVENT: ${{ github.event_name }}
@@ -58,8 +59,9 @@ jobs:
           else
             echo "コミット範囲が無いため省略（いまのファイル全体は前のステップで検査済み）"; exit 0
           fi
-          docker run --rm -v "$PWD:/repo" -e RANGE --entrypoint sh "$GITLEAKS_IMAGE" -c \
-            'git config --global --add safe.directory /repo && gitleaks git /repo --log-opts="$RANGE" --redact --no-banner --verbose'
+          # RANGE は export していないシェル変数なので、値ごと渡す（-e RANGE だけだと空になり全履歴を検査してしまう）
+          docker run --rm -v "$PWD:/repo" -w /repo -e RANGE="$RANGE" --entrypoint sh "$GITLEAKS_IMAGE" -c \
+            'test -n "$RANGE" && git config --global --add safe.directory /repo && echo "範囲: $RANGE" && gitleaks git . --log-opts="$RANGE" --redact --no-banner --verbose'
 
   std-trivy:
     name: std-trivy
