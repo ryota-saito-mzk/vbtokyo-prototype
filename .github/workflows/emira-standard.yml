@@ -77,7 +77,10 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" fs /src \
             --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --ignorefile /src/.trivyignore \
             --exit-code 1 --no-progress
+          # --ignorefile: trivy は作業場所（イメージの /）の .trivyignore しか読まないため、リポジトリ側（/src）を明示する。
+          # .trivyignore が無いリポジトリでは何もしない。除外は CVE ごとに理由と exp:YYYY-MM-DD（最長90日）を書く
 
   std-semgrep:
     name: std-semgrep
