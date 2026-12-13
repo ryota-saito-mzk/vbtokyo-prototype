@@ -1,0 +1,10 @@
+# GitHub Actions の更新（SHA 固定のまま、新しい版の SHA に追従する PR を作る）
+# cooldown: 公開直後の版は 7 日待ってから取り込む（乗っ取られた版を掴まないため）
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
