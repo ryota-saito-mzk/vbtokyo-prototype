@@ -75,12 +75,12 @@ jobs:
           persist-credentials: false
       - name: 依存の既知の脆弱性（HIGH・CRITICAL で修正版があるもの）
         run: |
-          docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" fs /src \
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE" fs /src \
             --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
-            --ignorefile /src/.trivyignore \
             --exit-code 1 --no-progress
-          # --ignorefile: trivy は作業場所（イメージの /）の .trivyignore しか読まないため、リポジトリ側（/src）を明示する。
-          # .trivyignore が無いリポジトリでは何もしない。除外は CVE ごとに理由と exp:YYYY-MM-DD（最長90日）を書く
+          # -w /src: trivy は作業場所の .trivyignore を読む（既定はイメージの / でリポジトリ側が読まれない）。
+          # --ignorefile で明示すると、ファイルが無いリポジトリで「ignore file not found」で止まるため使わない（v0.76.2 で実測）。
+          # 除外は CVE ごとに理由と exp:YYYY-MM-DD（最長90日）を書く
 
   std-semgrep:
     name: std-semgrep
